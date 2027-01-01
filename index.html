@@ -1208,9 +1208,9 @@
   </div>
 </div>
 
-<!-- FIREBASE SDK: Cihazlar arası senkron istenirse İlkokul Pusulam için AYRI bir Firebase projesi açılır,
-     aşağıdaki FIREBASE_CONFIG doldurulur ve buraya şu üç betik eklenir (sürüm 10.12.2, gstatic.com/firebasejs):
-     firebase-app-compat.js, firebase-firestore-compat.js, firebase-auth-compat.js -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <!--INGILIZCE3-->
 <!-- MAIN APP -->
 <div class="app" id="mainApp">
@@ -1444,12 +1444,12 @@ const NUM_TEST = 15;
 //  Boş bırakırsan uygulama eskisi gibi sadece bu cihazda çalışır.
 // ============================================================
 const FIREBASE_CONFIG = {
-  apiKey: "",
-  authDomain: "",
-  projectId: "",
-  storageBucket: "",
-  messagingSenderId: "",
-  appId: ""
+  apiKey: "AIzaSyDTuhkn8ko66I6_SzhYaTf-QANeym4yAFM",
+  authDomain: "ilkokulpusulam.firebaseapp.com",
+  projectId: "ilkokulpusulam",
+  storageBucket: "ilkokulpusulam.firebasestorage.app",
+  messagingSenderId: "769276220920",
+  appId: "1:769276220920:web:3d6abee126168de95cf20d"
 };
 
 const cloud = { on: false, db: null, auth: null, users: [], usersFetchedAt: 0, states: {}, programs: {}, mesajlar: [], ayarlar: {} };
@@ -1483,39 +1483,149 @@ function cloudInit() {
   } catch(e) { console.warn('Firebase başlatılamadı, yerel modda devam:', e); }
 }
 
+
+// ============================================================
+//  ☁️ BULUT: güvenlik kurallarına uygun kayıt ve giriş
+//  Herkes yalnız kendi verisini okur; öğrenci listesini yalnız rehber öğretmen görür.
+// ============================================================
+let cloudAuthHazir = null;
+function cloudOturumBekle() {
+  if (!cloudAuthHazir) cloudAuthHazir = Promise.race([
+    new Promise(ok => { const son = cloud.auth.onAuthStateChanged(u => { setTimeout(() => son(), 0); ok(u); }); }),
+    new Promise(ok => setTimeout(() => ok(null), 10000))
+  ]);
+  return cloudAuthHazir;
+}
 async function cloudRefreshUsers(zorla) {
   if (!cloud.on) return true;
-  // Aynı oturumda arka arkaya (rol seçimi -> giriş/kayıt gibi) gelen çağrılar
-  // her seferinde tüm öğrenci/veli listesini yeniden okumasın diye 1 dakikalık
-  // bir önbellek kullanıyoruz. Bu, ücretsiz kotayı gereksiz yere tüketmeyi
-  // engelliyor; yeni bir kayıt olduğunda liste zaten anında güncellenir
-  // (bkz. doRegister), o yüzden tazelik kaybı olmaz.
-  const ONBELLEK_MS = 60000;
-  if (!zorla && cloud.users.length && (Date.now() - cloud.usersFetchedAt) < ONBELLEK_MS) return true;
+  const uid = cloud.auth.currentUser && cloud.auth.currentUser.uid;
+  if (!uid) { cloud.users = []; return true; }
+  if (!zorla && cloud.users.some(u => u.id === uid) && (Date.now() - cloud.usersFetchedAt) < 60000) return true;
   try {
-    // Bağlantı çok yavaşsa/takılırsa bu işlem ekranı sonsuza kadar
-    // bekletmesin diye bir güvenlik sınırı koyuyoruz (yavaş bağlantılara
-    // toleranslı olsun diye 20 saniyeye çıkardık).
-    const snap = await Promise.race([
-      // { source: 'server' }: bu listenin GÜNCEL olması hayati (kimin kayıtlı
-      // olduğunu belirliyor) — cihazın eski/önbelleklenmiş bir kopyasını değil,
-      // her zaman doğrudan sunucudaki gerçek veriyi çekmesini zorunlu kılıyoruz.
-      cloud.db.collection('users').get({ source: 'server' }),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('zaman aşımı')), 20000))
-    ]);
-    cloud.users = snap.docs.map(d => d.data());
+    const ben = await cloud.db.collection('users').doc(uid).get();
+    if (!ben.exists) { cloud.users = []; return true; }
+    let liste = [ben.data()];
+    if (liste[0].role === 'ogretmen') {
+      liste = (await cloud.db.collection('users').get()).docs.map(d => d.data());
+    } else if (liste[0].role === 'veli') {
+      const o = await cloud.db.collection('users').doc(liste[0].studentId).get();
+      if (o.exists) liste.push(o.data());
+    }
+    cloud.users = liste;
     cloud.usersFetchedAt = Date.now();
     return true;
-  } catch(e){ console.warn('Kullanıcılar çekilemedi:', e); return false; }
+  } catch(e) { console.warn('Kullanıcılar çekilemedi:', e); return false; }
 }
 function cloudSaveUser(user) {
   if (!cloud.on) return Promise.resolve(true);
-  // { merge: true }: states/{id} ile aynı sebep -- iki farklı cihaz/sekme aynı anda kullanıcı
-  // profilini güncellerse, bayat bir kopya diğerinin az önce yazdığı alanı silmesin.
-  return cloud.db.collection('users').doc(user.id).set(user, { merge: true })
+  const veri = Object.assign({}, user);
+  delete veri.pass; // şifreyi yalnız Firebase Authentication bilir
+  return cloud.db.collection('users').doc(user.id).set(veri, { merge: true })
+    .then(() => (veri.role === 'ogrenci' && veri.kod && cloud.auth.currentUser && cloud.auth.currentUser.uid === veri.id)
+      ? cloud.db.collection('kodlar').doc(veri.kod).set({ studentId: veri.id, ad: veri.name }) : null)
     .then(() => true)
     .catch(e => { console.warn('Kullanıcı kaydı buluta yazılamadı:', e); return false; });
 }
+// Öğretmen ve veli ekranlarında öğrencinin en güncel verisini getirir
+async function cloudOgrenciYukle(id) {
+  await Promise.all([['states', cloud.states], ['programs', cloud.programs]].map(async ([col, hedef]) => {
+    if (cloudPendingWrites[col + '/' + id]) return;
+    try { const d = await cloud.db.collection(col).doc(id).get(); hedef[id] = d.exists ? d.data() : null; }
+    catch(e) { console.warn(e); }
+  }));
+}
+function bulutHataMetni(e) {
+  const k = e && e.code;
+  if (k === 'auth/email-already-in-use') return 'Bu e-posta ile kayıtlı bir hesap zaten var. Her hesap için ayrı bir e-posta gerekir.';
+  if (k === 'auth/weak-password') return 'Şifre en az 6 karakter olmalı.';
+  if (k === 'auth/invalid-email') return 'Geçerli bir e-posta adresi gir.';
+  if (k === 'auth/operation-not-allowed') return 'Firebase\'de "E-posta/Şifre" girişi henüz açılmamış.';
+  if (k === 'auth/wrong-password' || k === 'auth/invalid-credential' || k === 'auth/invalid-login-credentials' || k === 'auth/user-not-found') return 'E-posta ya da şifre hatalı.';
+  if (k === 'auth/too-many-requests') return 'Çok fazla deneme yapıldı, biraz sonra tekrar dene.';
+  if (k === 'permission-denied') return 'Bulut izin vermedi. Firestore güvenlik kuralları yayınlanmamış olabilir.';
+  return 'Bağlantı sorunu oluştu. İnternetini kontrol edip tekrar dene.';
+}
+const sureli = p => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej({ code: 'zaman-asimi' }), 20000))]);
+
+async function bulutKayit() {
+  const al = i => document.getElementById(i).value;
+  const name = al('regName').trim(), email = al('regEmail').trim().toLowerCase(), phone = normalizePhone(al('regPhone')), pass = al('regPass');
+  const err = document.getElementById('regError');
+  if (!name) { err.textContent = 'Lütfen ad soyad gir.'; return; }
+  if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { err.textContent = 'Geçerli bir e-posta adresi gir.'; return; }
+  if (!phone || phone.length < 10) { err.textContent = 'Geçerli bir cep telefonu gir (en az 10 hane).'; return; }
+  if (!pass || pass.length < 6) { err.textContent = 'Şifre en az 6 karakter olmalı.'; return; }
+  let kod = '', adGirilen = '';
+  if (authRole === 'veli') {
+    kod = al('regStudentKod').trim().toUpperCase(); adGirilen = al('regStudentName').trim();
+    if (!/^[A-Z0-9-]{4,20}$/.test(kod)) { err.textContent = 'Lütfen öğrenci kodunu gir.'; return; }
+    if (!adGirilen) { err.textContent = 'Lütfen öğrencinin adını soyadını gir.'; return; }
+  }
+  if (authRole !== 'ogrenci' && authRole !== 'veli') return;
+  err.textContent = 'Kaydediliyor…';
+  let hesap = null;
+  try {
+    hesap = (await sureli(cloud.auth.createUserWithEmailAndPassword(email, pass))).user;
+    const user = { id: hesap.uid, role: authRole, name, email, phone, teacherId: null, studentId: null, createdAt: Date.now() };
+    if (authRole === 'ogrenci') user.kod = generateStudentCode([]);
+    else {
+      const d = await sureli(cloud.db.collection('kodlar').doc(kod).get());
+      const buyuk = x => String(x || '').trim().toLocaleUpperCase('tr-TR');
+      if (!d.exists || buyuk(d.data().ad) !== buyuk(adGirilen)) throw { mesaj: 'Öğrenci kodu ile ad soyad eşleşmiyor. Kontrol edip tekrar dene.' };
+      user.studentId = d.data().studentId; user.veliKodu = kod;
+    }
+    if (!(await sureli(cloudSaveUser(user)))) throw { code: 'permission-denied' };
+    cloud.users = [user];
+    if (user.studentId) await cloudOgrenciYukle(user.studentId);
+    oturumKaydet(user.id, true);
+    currentUser = user;
+    err.textContent = '';
+    enterApp();
+  } catch(e) {
+    console.warn(e);
+    if (hesap) { try { await hesap.delete(); } catch(x) {} } // yarım kalan hesap e-postayı meşgul etmesin
+    err.textContent = (e && e.mesaj) || bulutHataMetni(e);
+  }
+}
+
+async function bulutGiris() {
+  const email = document.getElementById('loginId').value.trim().toLowerCase();
+  const pass = document.getElementById('loginPass').value;
+  const err = document.getElementById('loginError');
+  err.style.color = '';
+  if (!email || !pass) { err.textContent = 'Tüm alanları doldur.'; return; }
+  const rol = authRole;
+  err.textContent = 'Giriş yapılıyor…';
+  try {
+    const hesap = (await sureli(cloud.auth.signInWithEmailAndPassword(email, pass))).user;
+    const ref = cloud.db.collection('users').doc(hesap.uid);
+    const d = await sureli(ref.get());
+    let user = d.exists ? d.data() : null;
+    if (!user && rol === 'ogretmen') {
+      // Öğretmen hesabı Firebase konsolunda açılır; ilk girişte kaydı burada oluşur (izni kurallar verir)
+      user = { id: hesap.uid, role: 'ogretmen', name: 'Rehber Öğretmen', email, phone: '', teacherId: null, studentId: null, createdAt: Date.now() };
+      try { await sureli(ref.set(user)); }
+      catch(e) { throw e && e.code === 'permission-denied' ? { mesaj: 'Bu hesap rehber öğretmen olarak tanımlı değil (kurallardaki UID\'yi kontrol edin).' } : e; }
+    }
+    if (!user || user.role !== rol) throw { mesaj: 'Bu bilgilerle kayıtlı ' + ROLE_META[rol].ad.toLowerCase() + ' bulunamadı.' };
+    const ogrId = rol === 'ogrenci' ? user.id : (rol === 'veli' ? user.studentId : null);
+    if (ogrId) {
+      await cloudOgrenciYukle(ogrId);
+      if (!ogrenciAyariGetir(ogrId, 'appAcik')) throw { mesaj: 'Rehber öğretmen bu hesap için uygulama erişimini kapattı. Lütfen daha sonra tekrar dene.' };
+    }
+    cloud.users = [user];
+    oturumKaydet(user.id, !!document.getElementById('loginRemember').checked);
+    currentUser = user;
+    err.textContent = '';
+    await cloudRefreshUsers(true);
+    enterApp();
+  } catch(e) {
+    console.warn(e);
+    if (cloud.auth.currentUser) cloud.auth.signOut().catch(() => {});
+    err.textContent = (e && e.mesaj) || bulutHataMetni(e);
+  }
+}
+
 async function cloudLoadDoc(col, id) {
   if (!cloud.on) return null;
   try { const doc = await cloud.db.collection(col).doc(id).get(); return doc.exists ? doc.data() : null; }
@@ -1591,7 +1701,9 @@ function cloudFlushOne(k) {
   clearTimeout(cloudTimers[k]);
   delete cloudTimers[k];
   delete cloudPendingWrites[k];
-  cloud.db.collection(pending.col).doc(pending.id).set(JSON.parse(JSON.stringify(pending.data)), { merge: true }).catch(e => console.warn(e));
+  const veri = JSON.parse(JSON.stringify(pending.data));
+  if (pending.col === 'states' && cloud.auth.currentUser && cloud.auth.currentUser.uid === pending.id) delete veri.appAcik;
+  cloud.db.collection(pending.col).doc(pending.id).set(veri, { merge: true }).catch(e => console.warn(e));
   // Yedekleme SADECE öğrenci "states" belgeleri için ve ana yazmadan tamamen bağımsız/ek olarak.
   if (pending.col === 'states') {
     try { cloudYedekAlBestEffort(pending.id, pending.data); } catch(e){}
@@ -1623,23 +1735,6 @@ function getMesajlar() {
 }
 function saveMesajlar(list) {
   if (cloud.on) { cloud.mesajlar = list; } else { vgSetItem(MESAJLAR_KEY, JSON.stringify(list)); }
-}
-async function cloudRefreshMesajlar() {
-  if (!cloud.on || !currentUser) return;
-  try {
-    // Güvenlik kuralları her mesajın sadece gönderen/alıcı tarafından
-    // okunmasına izin verdiği için, tüm koleksiyonu değil sadece kendi
-    // mesajlarımızı iki ayrı sorguyla çekiyoruz.
-    const uid = currentUser.id;
-    const [gidenSnap, gelenSnap] = await Promise.all([
-      cloud.db.collection('mesajlar').where('fromId', '==', uid).get(),
-      cloud.db.collection('mesajlar').where('toId', '==', uid).get()
-    ]);
-    const map = {};
-    gidenSnap.docs.forEach(d => { map[d.id] = d.data(); });
-    gelenSnap.docs.forEach(d => { map[d.id] = d.data(); });
-    cloud.mesajlar = Object.values(map);
-  } catch(e){ console.warn('Mesajlar çekilemedi:', e); }
 }
 function cloudSaveMesaj(mesaj) {
   if (!cloud.on) return;
@@ -1745,7 +1840,7 @@ function generateStudentCode(users) {
   let kod;
   do {
     kod = 'ILK-';
-    for (let i = 0; i < 4; i++) kod += harfler[Math.floor(Math.random() * harfler.length)];
+    for (let i = 0; i < 6; i++) kod += harfler[Math.floor(Math.random() * harfler.length)];
   } while (users.some(u => u.kod === kod));
   return kod;
 }
@@ -1781,6 +1876,8 @@ function selectRole(role) {
   const m = ROLE_META[role];
   document.getElementById('choiceIcon').textContent = m.icon;
   document.getElementById('choiceTitle').textContent = m.ad;
+  const kayitTus = document.querySelector('#stepChoice [onclick="showRegister()"]');
+  if (kayitTus) kayitTus.style.display = (cloud.on && role === 'ogretmen') ? 'none' : '';
   showAuthStep('stepChoice');
 }
 
@@ -1806,9 +1903,6 @@ async function guestLogin() {
     guest: true
   };
   document.getElementById('authScreen').style.display = 'none';
-  if (cloud.on) {
-    try { cloud.states[currentUser.id] = await cloudLoadDoc('states', currentUser.id); } catch(e){}
-  }
   loadState();
   if (!state.sb) state.sb = sbVarsayilanState();
   sbState = state.sb;
@@ -1849,6 +1943,11 @@ function showLogin() {
   document.getElementById('loginId').value = '';
   document.getElementById('loginPass').value = '';
   document.getElementById('loginRemember').checked = false;
+  if (cloud.on) {
+    const g = document.getElementById('loginId');
+    g.type = 'email'; g.placeholder = 'ornek@mail.com';
+    if (g.parentElement.querySelector('label')) g.parentElement.querySelector('label').textContent = 'E-posta';
+  }
   showAuthStep('stepLogin');
 }
 
@@ -1859,7 +1958,7 @@ async function doRegister() {
     document.getElementById('regError').textContent = 'İnternet/bulut bağlantısı olmadan yeni hesap açılamaz. Lütfen bağlantını kontrol edip tekrar dene.';
     return;
   }
-  await cloudRefreshUsers();
+  if (cloud.on) return bulutKayit();
   const name  = document.getElementById('regName').value.trim();
   const email = document.getElementById('regEmail').value.trim().toLowerCase();
   const phone = normalizePhone(document.getElementById('regPhone').value);
@@ -1981,6 +2080,7 @@ async function sifremiUnuttum() {
   }
 }
 async function doLogin() {
+  if (cloud.on) return bulutGiris();
   const listeGeldi = await cloudRefreshUsers();
   const idRaw = document.getElementById('loginId').value.trim();
   const pass  = document.getElementById('loginPass').value;
@@ -2053,7 +2153,11 @@ function oturumKaydet(userId, acikTut) {
 function logout() {
   try { cloudFlushAllPending(); } catch(e){}
   try { vgRemoveItem(SESSION_KEY); sessionStorage.removeItem(SESSION_KEY); } catch(e){}
-  if (cloud.on && cloud.auth) { try { cloud.auth.signOut(); } catch(e){} }
+  if (cloud.on && cloud.auth) {
+    const cik = () => { if (!currentUser) cloud.auth.signOut().catch(() => {}); };
+    Promise.race([cloud.db.waitForPendingWrites(), new Promise(ok => setTimeout(ok, 4000))]).then(cik, cik);
+    cloud.users = []; cloud.states = {}; cloud.programs = {}; cloudAuthHazir = null;
+  }
   currentUser = null;
   authRole = null;
   state = JSON.parse(BOS_STATE);
@@ -2185,7 +2289,14 @@ async function restoreSession() {
   // gereksiz yere binlerce satır okunmasını engeller.
   let user;
   if (cloud.on) {
+    const hesap = await cloudOturumBekle();
+    if (!hesap || hesap.uid !== id) return false;
     user = await cloudLoadDoc('users', id);
+    if (!user) return false;
+    cloud.users = [user];
+    const ogrId = user.role === 'ogrenci' ? id : user.studentId;
+    if (ogrId) await cloudOgrenciYukle(ogrId);
+    await cloudRefreshUsers(true);
   } else {
     user = getUsers().find(u => u.id === id);
   }
@@ -2239,8 +2350,6 @@ async function enterApp() {
   // tazelenir), ama ekran asla donmuş kalmaz.
   if (cloud.on) {
     const yukleme = (async () => {
-      cloud.videolar = (await cloudLoadDoc('genel', 'videolar')) || {};
-      await cloudRefreshMesajlar();
       if (currentUser.role === 'ogrenci') {
         try {
           const doc = await cloud.db.collection('states').doc(currentUser.id).get();
@@ -2251,14 +2360,11 @@ async function enterApp() {
         }
         cloud.programs[currentUser.id] = await cloudLoadDoc('programs', currentUser.id);
       } else {
-        await cloudRefreshUsers();
+        await cloudRefreshUsers(true);
         const ids = (currentUser.role === 'ogretmen')
-          ? getUsers().filter(u => u.role === 'ogrenci' && u.teacherId === currentUser.id).map(u => u.id)
+          ? getUsers().filter(u => u.role === 'ogrenci').map(u => u.id)
           : (currentUser.studentId ? [currentUser.studentId] : []);
-        for (const id of ids) {
-          cloud.states[id]   = await cloudLoadDoc('states', id);
-          cloud.programs[id] = await cloudLoadDoc('programs', id);
-        }
+        await Promise.all(ids.map(cloudOgrenciYukle));
       }
     })();
     let zamanAsimiOldu = false;
@@ -2353,7 +2459,7 @@ function renderRolePanel() {
       const okunmamis = mesajOkunmamisSayisi();
       inner = `
         <h2 style="font-family:'Playfair Display',serif;color:var(--accent);margin-bottom:4px;">${m.icon} ${currentUser.name}</h2>
-        <p style="color:var(--text3);font-size:0.85rem;margin-bottom:20px;">Veli Paneli · Rehber Öğretmen: <b>${teacher ? teacher.name : '—'}</b></p>
+        <p style="color:var(--text3);font-size:0.85rem;margin-bottom:20px;">Veli Paneli${teacher ? ` · Rehber Öğretmen: <b>${teacher.name}</b>` : ''}</p>
         <h3 style="font-size:1rem;margin-bottom:10px;">🎓 Öğrencim</h3>
         ${ogr ? `<div class="panel-list-item"><div><div class="pname">${ogr.name}</div><div class="pmeta">${ogr.email} · ${ogr.phone}</div>${studentOzet(ogr)}</div></div>`
               : '<div class="pmeta">Kayıtlı öğrenci bağlantısı bulunamadı.</div>'}
@@ -2378,6 +2484,10 @@ function renderRolePanel() {
 function tvGo(view, studentId, sub, analiz) {
   tv = { view: view || 'list', studentId: studentId !== undefined ? studentId : tv.studentId, sub: sub || null, analiz: analiz || null };
   renderRolePanel();
+  if (cloud.on && currentUser && tv.studentId && (view === 'student' || view === 'analiz')) {
+    const simdi = tv;
+    cloudOgrenciYukle(tv.studentId).then(() => { if (tv === simdi) renderRolePanel(); });
+  }
 }
 
 function tvSetAylikAy(studentId, ay) {
@@ -3215,7 +3325,7 @@ function stateKey() {
 }
 function saveState() {
   const ok = vgSetItem(stateKey(), JSON.stringify(state));
-  if (cloud.on && currentUser) {
+  if (cloud.on && currentUser && !currentUser.guest) {
     cloud.states[currentUser.id] = state;
     cloudSaveDocDebounced('states', currentUser.id, state);
   }
@@ -3476,24 +3586,39 @@ function renderDashboard(el) {
 // ============================================================
 const ING3_ONEK = 'ilkokulpusulam_english3_';
 const ING3_OYUN = { kart: 'Kartlar', hear: 'Dinle, bul', cift: 'Eşleştir', harf: 'Harfler', sec: 'Seç' };
+// Öğrenci verisindeki kopya metin olarak saklanır (bulut iç içe listeleri kabul etmez)
+function ing3Kopya(s) {
+  const k = s && s.kitaplar && s.kitaplar.ing3;
+  if (typeof k !== 'string') return k || null;
+  try { return JSON.parse(k); } catch(e) { return null; }
+}
+// İki cihazdaki ilerlemeyi birleştirir: en iyi sonuçlar kalır
+function ing3Birlestir(bulut, yerel) {
+  if (!yerel) return bulut;
+  const r = Object.assign({}, bulut, yerel);
+  ['a','w','q'].forEach(k => {
+    r[k] = Object.assign({}, bulut[k], yerel[k]);
+    Object.keys(bulut[k] || {}).forEach(x => { r[k][x] = Math.max(r[k][x] || 0, bulut[k][x]); });
+  });
+  r.y = Object.assign({}, bulut.y, yerel.y);
+  return r;
+}
 function ing3Oku(anahtar) { try { return JSON.parse(localStorage.getItem(anahtar)); } catch(e) { return null; } }
 // Öğrencinin kitap çalışmaları: bu cihazdaki kayıt, yoksa öğrenci verisindeki kopya
 function ing3Kaydi(id) {
   let r = cloud.on ? null : ing3Oku(ING3_ONEK + id);
-  if (!r) { const s = getStudentState(id); r = (s && s.kitaplar && s.kitaplar.ing3) || null; }
+  if (!r) r = ing3Kopya(getStudentState(id));
   if (!r && !cloud.on && String(id).indexOf('misafir-') === 0) r = ing3Oku('english3'); // önceki sürümden kalan
   return r;
 }
 function ing3KaydiHazirla(id) {
   const anahtar = ING3_ONEK + id;
   try {
-    if (localStorage.getItem(anahtar) === null) {
-      const kopya = state.kitaplar && state.kitaplar.ing3;
-      if (kopya) localStorage.setItem(anahtar, JSON.stringify(kopya));
-      else {
-        const eski = localStorage.getItem('english3'); // önceki sürümün ortak kaydı bir kez devredilir
-        if (eski !== null) { localStorage.setItem(anahtar, eski); localStorage.removeItem('english3'); }
-      }
+    const kopya = ing3Kopya(state);
+    if (kopya) localStorage.setItem(anahtar, JSON.stringify(ing3Birlestir(kopya, ing3Oku(anahtar))));
+    else if (localStorage.getItem(anahtar) === null && !cloud.on) {
+      const eski = localStorage.getItem('english3'); // önceki sürümün ortak kaydı bir kez devredilir
+      if (eski !== null) { localStorage.setItem(anahtar, eski); localStorage.removeItem('english3'); }
     }
   } catch(e) {}
   ing3Esitle();
@@ -3503,8 +3628,9 @@ function ing3Esitle() {
   if (!currentUser || currentUser.role !== 'ogrenci') return;
   const r = ing3Oku(ING3_ONEK + currentUser.id);
   if (!r) return;
-  if (JSON.stringify(state.kitaplar && state.kitaplar.ing3) === JSON.stringify(r)) return;
-  state.kitaplar = Object.assign({}, state.kitaplar, { ing3: r });
+  const metin = JSON.stringify(r);
+  if (state.kitaplar && state.kitaplar.ing3 === metin) return;
+  state.kitaplar = Object.assign({}, state.kitaplar, { ing3: metin });
   saveState();
 }
 window.addEventListener('storage', e => { if (currentUser && e.key === ING3_ONEK + currentUser.id) ing3Esitle(); });
@@ -3537,7 +3663,7 @@ function tvMisafirOgrenci() {
 }
 // Bulut kapalıyken bu cihazdaki öğretmensiz ve kayıtsız öğrenciler de listelenir
 function tvOgrenciler(users) {
-  const l = users.filter(u => u.role === 'ogrenci' && (u.teacherId === currentUser.id || (!cloud.on && !u.teacherId)));
+  const l = users.filter(u => u.role === 'ogrenci' && (cloud.on || u.teacherId === currentUser.id || !u.teacherId));
   const m = tvMisafirOgrenci();
   if (m) l.push(m);
   return l;
