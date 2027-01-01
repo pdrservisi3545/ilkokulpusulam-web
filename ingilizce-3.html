@@ -4435,7 +4435,7 @@ const kar = a => { a = [...a]; for (let i = a.length; i-- > 1;) { const j = Math
 const bekle = ms => new Promise(r => setTimeout(r, self.HIZLI ? 0 : ms));
 
 // Kayıt: yalnız bu cihazın tarayıcısında durur
-const KEY = 'english3', S = Object.assign({ v: 1, a: {}, w: {}, q: {}, y: {}, son: null, yavas: 0 }, (() => { try { return JSON.parse(localStorage.getItem(KEY)) } catch { } })());
+const KEY = (() => { try { return (window.frameElement && frameElement.dataset.anahtar) || new URLSearchParams(location.search).get('k') || 'english3' } catch { return 'english3' } })(), S = Object.assign({ v: 1, a: {}, w: {}, q: {}, y: {}, son: null, yavas: 0 }, (() => { try { return JSON.parse(localStorage.getItem(KEY)) } catch { } })());
 const kaydet = () => { try { localStorage.setItem(KEY, JSON.stringify(S)) } catch { } };
 
 // İngilizce metni kelime kelime sarar; basınca anlamı çıkar
@@ -4730,7 +4730,7 @@ const RENKLER = ['#ff5a4d', '#ff9a2e', '#ffd93b', '#5bbf4b', '#3bb8c4', '#3d7be0
 const palet = (r, f) => { const p = el('div', { class: 'plt' }, RENKLER.map(c => el('button', { type: 'button', style: 'background:' + c, 'aria-label': 'renk ' + c, 'aria-pressed': c === r, onclick: e => { p.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b === e.currentTarget)); f(c) } }))); return p };
 const zar = () => { const N = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] }, z = el('div', { class: 'zar', role: 'img' }), g = n => { z.replaceChildren(...Array.from({ length: 9 }, (_, i) => el('i', { class: N[n].includes(i) ? 'v' : '' }))); z.setAttribute('aria-label', 'Zar: ' + n) }; g(1); z._at = async () => { const n = 1 + Math.random() * 6 | 0; z.classList.add('don'); await bekle(500); z.classList.remove('don'); g(n); await bekle(200); return n }; return z };
 const ciz = x => {
-  let renk = '#22303a', bas = null; const cv = el('canvas', { class: 'tuv', width: 640, height: 420, 'aria-label': 'Çizim alanı' }), C = cv.getContext('2d'); C.lineCap = C.lineJoin = 'round'; const KY = 'english3-ciz-' + x.k; const beyaz = () => { C.fillStyle = '#fff'; C.fillRect(0, 0, 640, 420) }; beyaz();
+  let renk = '#22303a', bas = null; const cv = el('canvas', { class: 'tuv', width: 640, height: 420, 'aria-label': 'Çizim alanı' }), C = cv.getContext('2d'); C.lineCap = C.lineJoin = 'round'; const KY = KEY + '-ciz-' + x.k; const beyaz = () => { C.fillStyle = '#fff'; C.fillRect(0, 0, 640, 420) }; beyaz();
   try { const e = localStorage.getItem(KY); if (e) { const m = new Image; m.onload = () => C.drawImage(m, 0, 0); m.src = e } } catch { }
   const n = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * 640, (e.clientY - r.top) / r.height * 420] };
   cv.onpointerdown = e => { bas = n(e); try { cv.setPointerCapture(e.pointerId) } catch { } }; cv.onpointermove = e => { if (!bas) return; const q = n(e); C.strokeStyle = renk; C.lineWidth = renk === '#ffffff' ? 26 : 7; C.beginPath(); C.moveTo(...bas); C.lineTo(...q); C.stroke(); bas = q }; cv.onpointerup = cv.onpointercancel = () => { if (!bas) return; bas = null; try { localStorage.setItem(KY, cv.toDataURL('image/jpeg', .7)) } catch { } };
